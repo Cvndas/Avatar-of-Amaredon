@@ -80,6 +80,8 @@ SILENCE_DECIBELS = -100.0
 DEFAULT_THRESHOLD_DECIBELS = -35.0
 DEFAULT_HOLD_MILLISECONDS = 250
 DEFAULT_BACKGROUND_COLOR = "#00ff00"
+# The window's smallest size; OBS mode shrinks the window to exactly this.
+MINIMUM_WINDOW_SIZE = (700, 450)
 
 
 # --------------------------------------------------------------------------------------------
@@ -916,6 +918,7 @@ class AvatarServer(ThreadingHTTPServer):
         self.bring_window_to_front = None
         self.request_quit = self.shutdown
         self.toggle_native_fullscreen = None
+        self.set_native_obs_window = None
 
     def open_video(self, tab_identifier, slot, video_path):
         expanded_path = os.path.abspath(os.path.expanduser((video_path or "").strip()))
@@ -1252,6 +1255,13 @@ class AvatarRequestHandler(BaseHTTPRequestHandler):
                 self.server.toggle_native_fullscreen()
                 self.send_json({"ok": True})
 
+            elif request_path == "/api/obs-mode":
+                # Shrinks the window to its smallest size (or restores the earlier size). Only possible in the app's own window.
+                resized = False
+                if self.server.set_native_obs_window is not None:
+                    resized = self.server.set_native_obs_window(bool(request_body.get("enabled")))
+                self.send_json({"resized": resized})
+
             elif request_path == "/api/reveal":
                 reveal_in_finder(str(request_body.get("path", "")))
                 self.send_json({"ok": True})
@@ -1357,9 +1367,24 @@ def run_with_native_window(webview, server, server_url):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"{APPLICATION_NAME} is running in its own window (server at {server_url})")
     application_window = webview.create_window(
-        APPLICATION_NAME, server_url, width=1400, height=900, min_size=(700, 450), text_select=True,
+        APPLICATION_NAME, server_url, width=1400, height=900, min_size=MINIMUM_WINDOW_SIZE, text_select=True,
         background_color="#1c1c1e",
     )
+    size_before_obs_mode = {}
+
+    def set_obs_window(enabled):
+        """OBS mode: shrink to the smallest size the window allows (like dragging its corner in); afterwards, restore."""
+        try:
+            if enabled:
+                if "size" not in size_before_obs_mode:
+                    size_before_obs_mode["size"] = (application_window.width, application_window.height)
+                application_window.resize(*MINIMUM_WINDOW_SIZE)
+            elif "size" in size_before_obs_mode:
+                application_window.resize(*size_before_obs_mode.pop("size"))
+            return True
+        except Exception as resize_error:
+            print(f"(Could not resize the window: {resize_error})")
+            return False
 
     def bring_window_to_front():
         try:
@@ -1384,6 +1409,7 @@ def run_with_native_window(webview, server, server_url):
     server.bring_window_to_front = bring_window_to_front
     server.request_quit = request_quit
     server.toggle_native_fullscreen = application_window.toggle_fullscreen
+    server.set_native_obs_window = set_obs_window
 
     prepare_macos_application_appearance()
     try:
@@ -2056,6 +2082,13 @@ body.ui-hidden .tab-body { grid-template-columns: minmax(0, 1fr) !important; }
 body.ui-hidden .stage-column { padding: 0; }
 body.ui-hidden .stage { border-radius: 0; min-height: 0; }
 body:not(.ui-hidden) #current-avatar-name { display: none; }
+/* OBS mode: like hidden controls, and the top bar goes too, so only the avatar is left to capture. */
+body.obs-mode header { display: none; }
+.obs-hint {
+  position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: 60;
+  background: rgba(0, 0, 0, 0.78); color: #ffffff; font-size: 12px; padding: 7px 12px; border-radius: 999px;
+  transition: opacity 0.4s; pointer-events: none; white-space: nowrap;
+}
 
 /* On wide windows (and always when the controls are hidden) the app fills the window exactly. */
 @media (min-width: 1101px) {
@@ -2093,6 +2126,7 @@ body.ui-hidden .stage-column { flex: 1; min-height: 0; }
         <option value="covenant">Covenant</option>
       </select>
     </label>
+    <button id="obs-mode-button" class="small" title="Shrink the window and hide everything except the avatar, for capturing in OBS (O; O, Esc or double-click to leave)">OBS mode</button>
     <button id="toggle-ui-button" class="small" title="Hide or show the controls (H)">Hide UI</button>
     <button id="fullscreen-button" class="small" title="Fullscreen, with only the avatar and this bar (F; Esc to leave)">Fullscreen</button>
     <button id="quit-button" class="danger-text" title="Stop Avatar of Amaredon">Quit</button>
@@ -2171,6 +2205,8 @@ const state = {
   uiHidden: false,
   isFullscreen: false,
   uiHiddenBeforeFullscreen: false,
+  obsMode: false,
+  uiHiddenBeforeObsMode: false,
 };
 
 let renderGeneration = 0;
@@ -2548,8 +2584,8 @@ function renderSelectedTab() {
     buildVideosSection(tab),
     buildBackgroundSection(tab),
     createElement("div", { className: "settings-section shortcut-help" }, [
-      createElement("kbd", { text: "F" }), " fullscreen · ", createElement("kbd", { text: "H" }), " hide or show the controls · ",
-      createElement("kbd", { text: "Esc" }), " leave fullscreen · ", createElement("kbd", { text: "1" }), "–", createElement("kbd", { text: "9" }), " switch avatar",
+      createElement("kbd", { text: "O" }), " OBS mode · ", createElement("kbd", { text: "F" }), " fullscreen · ", createElement("kbd", { text: "H" }), " hide or show the controls · ",
+      createElement("kbd", { text: "Esc" }), " leave OBS mode or fullscreen · ", createElement("kbd", { text: "1" }), "–", createElement("kbd", { text: "9" }), " switch avatar",
     ]),
   ]);
   const columnResizer = createElement("div", { className: "column-resizer", title: "Drag to resize · double-click to reset", role: "separator" });
@@ -3019,6 +3055,37 @@ function setUiHidden(shouldHide) {
   element("toggle-ui-button").textContent = shouldHide ? "Show UI" : "Hide UI";
 }
 
+let obsHintTimer = null;
+
+/** OBS mode: the window shrinks to its smallest size and only the avatar stays (no top bar either). */
+async function setObsMode(shouldEnable) {
+  if (shouldEnable === state.obsMode) return;
+  if (shouldEnable) {
+    if (state.isFullscreen) await setFullscreen(false);
+    state.uiHiddenBeforeObsMode = state.uiHidden;
+    state.obsMode = true;
+    setUiHidden(true);
+    document.body.classList.add("obs-mode");
+    showObsHint();
+  } else {
+    state.obsMode = false;
+    document.body.classList.remove("obs-mode");
+    setUiHidden(state.uiHiddenBeforeObsMode);
+    const hint = document.querySelector(".obs-hint");
+    if (hint) hint.remove();
+  }
+  try { await callApi("/api/obs-mode", { enabled: shouldEnable }); } catch (requestError) { /* the browser can't be resized */ }
+}
+
+function showObsHint() {
+  clearTimeout(obsHintTimer);
+  const previousHint = document.querySelector(".obs-hint");
+  if (previousHint) previousHint.remove();
+  const hint = createElement("div", { className: "obs-hint", text: "OBS mode · press O or Esc, or double-click the avatar, to leave" });
+  document.body.append(hint);
+  obsHintTimer = setTimeout(() => { hint.style.opacity = "0"; setTimeout(() => hint.remove(), 450); }, 3000);
+}
+
 function updateFullscreenButton() {
   element("fullscreen-button").textContent = state.isFullscreen ? "Exit fullscreen" : "Fullscreen";
 }
@@ -3066,7 +3133,9 @@ document.addEventListener("keydown", keyboardEvent => {
   const isTyping = keyboardEvent.target.closest && keyboardEvent.target.closest("input, select, textarea");
   if (isTyping || keyboardEvent.metaKey || keyboardEvent.ctrlKey || keyboardEvent.altKey) return;
   if (keyboardEvent.key === "f" || keyboardEvent.key === "F") { keyboardEvent.preventDefault(); setFullscreen(!state.isFullscreen); }
-  else if (keyboardEvent.key === "h" || keyboardEvent.key === "H") { keyboardEvent.preventDefault(); setUiHidden(!state.uiHidden); }
+  else if (keyboardEvent.key === "h" || keyboardEvent.key === "H") { keyboardEvent.preventDefault(); if (!state.obsMode) setUiHidden(!state.uiHidden); }
+  else if (keyboardEvent.key === "o" || keyboardEvent.key === "O") { keyboardEvent.preventDefault(); setObsMode(!state.obsMode); }
+  else if (keyboardEvent.key === "Escape" && state.obsMode) { keyboardEvent.preventDefault(); setObsMode(false); }
   else if (keyboardEvent.key === "Escape" && state.isFullscreen) { keyboardEvent.preventDefault(); setFullscreen(false); }
   else if (/^[1-9]$/.test(keyboardEvent.key)) {
     const tab = state.tabs[Number(keyboardEvent.key) - 1];
@@ -3142,6 +3211,10 @@ element("theme-select").addEventListener("change", changeEvent => {
   scheduleSessionSave();
 });
 element("toggle-ui-button").addEventListener("click", () => setUiHidden(!state.uiHidden));
+element("obs-mode-button").addEventListener("click", () => setObsMode(true));
+document.addEventListener("dblclick", doubleClickEvent => {
+  if (state.obsMode && doubleClickEvent.target.closest && doubleClickEvent.target.closest(".stage")) setObsMode(false);
+});
 element("fullscreen-button").addEventListener("click", () => setFullscreen(!state.isFullscreen));
 element("quit-button").addEventListener("click", quitApplication);
 window.addEventListener("focus", checkVideos);

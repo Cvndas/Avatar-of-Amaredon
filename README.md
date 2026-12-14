@@ -6,7 +6,7 @@ A very small VTuber app for the Mac. Each avatar is two looping videos: one for 
 - Choose your **voice input** (any microphone or audio interface, including virtual devices such as BlackHole or Loopback) and, on interfaces with several inputs, one **channel**.
 - Set the **threshold** on a live level meter, and a **hold** time so the avatar doesn't flicker between words.
 - Switching is **frame-exact**: the new video continues at exactly the frame that was showing, forever, without drifting.
-- **Fullscreen** and **Hide UI** show nothing but the avatar and a slim top bar, ready to capture in OBS.
+- **OBS mode** shrinks the window to its smallest size and shows nothing but the avatar, ready to capture in OBS. **Fullscreen** and **Hide UI** keep a slim top bar.
 
 Everything is one Python file, `avatar_of_amaredon.py`. You don't compile anything yourself: the installer builds a tiny native launcher automatically, using Apple's command-line tools (which Homebrew installs). macOS needs that launcher before it lets the app use the microphone.
 
@@ -55,18 +55,19 @@ The app is installed in the **Applications** folder inside your home folder (`~/
 5. Adjust **Hold** (how long the speaking video stays after you stop, 250 ms by default) until the mouth doesn't flicker between words.
 6. Pick a **background** color. A green or blue screen is easy to remove in OBS with a *Chroma Key* filter.
 
-### Fullscreen and hiding the controls
+### OBS mode, fullscreen and hiding the controls
 
 | | |
 |---|---|
+| **OBS mode** button or **O** | Shrinks the window to its smallest size (700×450, as if you dragged its corner all the way in) and hides everything except the avatar, including the top bar. Leave with **O**, **Esc**, or a double-click on the avatar; the window returns to the size it had. |
 | **Fullscreen** button or **F** | Fullscreen, showing only the avatar and the slim top bar. |
 | **Hide UI** / **Show UI** button or **H** | Hides or shows the controls, in or out of fullscreen. |
-| **Esc** | Leaves fullscreen. |
+| **Esc** | Leaves OBS mode or fullscreen. |
 | **1–9** | Switches to avatar 1–9. |
 
 ### Showing it on stream
 
-In OBS, add a **Window Capture** (macOS Screen Capture → Window) of Avatar of Amaredon, hide the controls with **H**, crop off the slim top bar with the source's *Crop* (or **Alt**-drag), and add a **Chroma Key** filter for the background color you chose.
+Switch on **OBS mode** (**O**). In OBS, add a **macOS Screen Capture** source set to *Window Capture* of Avatar of Amaredon, and add a **Chroma Key** filter for the background color you chose. If the capture includes the window's title bar, crop it off with the source's *Crop* (or **Alt**-drag). In a browser tab, OBS mode only hides the controls, because websites can't resize the browser window.
 
 ---
 
